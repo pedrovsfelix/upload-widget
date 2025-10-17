@@ -1,0 +1,137 @@
+import { create } from "zustand";
+import { enableMapSet } from "immer";
+import { immer } from 'zustand/middleware/immer'
+import { uploadFileToStorage } from "../../http/uploadFileToStorage";
+import { CanceledError } from "axios";
+
+export type Upload = {
+    name: string
+    file: File
+    abordController: AbortController
+    status: 'progress' | 'sucess' | 'error' | 'canceled'
+    originalSizeInBytes: number
+    uploadSizeInBytes: number
+}
+
+type UploadState = {
+    uploads: Map<string, Upload>
+    addUploads: (files: File[]) => void
+    cancelUpload: (uploadId: string) => void
+}
+
+enableMapSet()
+
+export const useUploads = create<UploadState, [['zustand/immer', never]]>(
+    
+    immer((set, get) => {
+
+        async function processUpload(uploadId: string) {
+            const upload = get().uploads.get(uploadId)
+
+            if(!upload) {
+                return
+            }
+
+            try {
+                await uploadFileToStorage(
+                    { 
+                        file: upload.file,
+                        onProgress(sizeInBytes) {
+                            set(state => {
+                                state.uploads.set(uploadId, {
+                                    ...upload,
+                                    uploadSizeInBytes: sizeInBytes,
+                                })
+                            })
+                        }
+                    },
+                    { signal: upload.abordController.signal }
+                )
+
+                set(state => {
+                    state.uploads.set(uploadId, {
+                        ...upload,
+                        status: 'sucess'
+                    })
+                })
+            } catch(err) {
+                if(err instanceof CanceledError) {
+                    set(state => {
+                        state.uploads.set(uploadId, {
+                            ...upload,
+                            status: 'canceled'
+                        })
+                    })
+
+                }
+                
+            }
+        }
+
+        function cancelUpload(uploadId: string) {
+            const upload = get().uploads.get(uploadId)
+
+            if(!upload) {
+                return
+            }
+
+            upload.abordController.abort()
+
+            set(state => {
+                state.uploads.set(uploadId, {
+                    ...upload,
+                    status: 'canceled',
+                })
+            })
+        }
+
+        function addUploads(files: File[]) {
+            for(const file of files) {
+                const uploadId = crypto.randomUUID()
+                const abordController = new AbortController()
+
+                const upload: Upload = {
+                    name: file.name,
+                    file,
+                    abordController,
+                    status: 'progress',
+                    originalSizeInBytes: file.size,
+                    uploadSizeInBytes: 0,
+                }
+
+                set(state => {
+                    state.uploads.set(uploadId, upload)
+                })
+
+                processUpload(uploadId)
+            }
+        }
+
+        return {
+            uploads: new Map(),
+            addUploads,
+            cancelUpload
+        }
+    })
+)
+
+export const usePendingUploads = () => {
+    return useUploads(store => {
+        const isThereAnyPendingUploads = Array
+            .from(store.uploads.values())
+            .some(upload => upload.status === 'progress')
+        
+        if(!isThereAnyPendingUploads) {
+            return { isThereAnyPendingUploads, globalPercentage: 100 }
+        }
+
+        Array.from(store.uploads.values()).reduce(
+            (acc, upload) => {
+                acc.total += upload.originalSizeInBytes
+                acc.uploaded
+                return acc
+            },
+            { total: 0, uploaded: 0}
+        )
+    })
+}
